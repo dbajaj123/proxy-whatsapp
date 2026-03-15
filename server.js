@@ -1,42 +1,84 @@
-// ─── Send WhatsApp via proxy using AT HTTP commands ───────────
-void sendWhatsApp(const String& toNumber, const String& message) {
-    String payload = "{\"to\":\"" + toNumber + "\",\"message\":\"" + message + "\"}";
+const https = require("https");
+const http  = require("http");
 
-    // Full HTTP url (not HTTPS — no SSL needed!)
-    String url = "http://proxy-whatsapp-production.up.railway.app/send";
+const PORT         = process.env.PORT || 3000;
+const ACCESS_TOKEN = "EAAZBQTWRpWOABQx1DJPAKptvawLyM0qTbn8TrfA5LLoXVgu3wxzRvxdrEovZAbwnKtz11nWXdk24uVoC8CMYhBC0n4tXuRuUqqGmidiMo54tEPFmFm40kvTKVVlL0ZAbhSEMl1wuPZCmcldgshuwWnrzQ35MDlB56oV1ZCMZBaQdAo3INGX3CRKgq0WoQTXEd0qCuLXIvZBTABjhm2ZBKAJdRHzD40IcKYKf1aLUwnvV4D0SvVmoXSsddE2Y6DxYma1RvEeaZCvtkkcvZBFf28mFZBBwJeU";
+const PHONE_ID     = "954716641068789";
 
-    Serial.println("Starting HTTP via AT commands...");
+const server = http.createServer((req, res) => {
 
-    sendAT("AT+HTTPTERM", 2000);
-    delay(500);
-    sendAT("AT+HTTPINIT", 2000);
-    sendAT("AT+HTTPPARA=\"CID\",1", 2000);
-
-    String urlCmd = "AT+HTTPPARA=\"URL\",\"" + url + "\"";
-    sendAT(urlCmd.c_str(), 2000);
-
-    sendAT("AT+HTTPSSL=0", 2000);  // ← NO SSL — plain HTTP!
-
-    sendAT("AT+HTTPPARA=\"CONTENT\",\"application/json\"", 2000);
-
-    String dataCmd = "AT+HTTPDATA=" + String(payload.length()) + ",10000";
-    sendAT(dataCmd.c_str(), 3000);
-
-    Serial.println("Sending payload...");
-    SerialAT.print(payload);
-    delay(3000);
-
-    sendAT("AT+HTTPACTION=1", 10000);
-    delay(5000);
-
-    String resp = sendAT("AT+HTTPREAD", 5000);
-
-    if (resp.indexOf("messages") > 0 || resp.indexOf("wamid") > 0) {
-        Serial.println("✅ WhatsApp sent!");
-    } else {
-        Serial.println("❌ Failed:");
-        Serial.println(resp);
+    if (req.method === "GET" && req.url === "/") {
+        res.writeHead(200);
+        res.end("WhatsApp Proxy is running!");
+        return;
     }
 
-    sendAT("AT+HTTPTERM", 2000);
-}
+    if (req.method !== "POST" || req.url !== "/send") {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+    }
+
+    let body = "";
+    req.on("data", chunk => body += chunk);
+    req.on("end", () => {
+        console.log("Received from ESP:", body);
+
+        let to, message;
+        try {
+            const parsed = JSON.parse(body);
+            to      = parsed.to;
+            message = parsed.message;
+        } catch (e) {
+            res.writeHead(400);
+            res.end("Bad JSON");
+            return;
+        }
+
+        const metaPayload = JSON.stringify({
+            messaging_product: "whatsapp",
+            to:                to,
+            type:              "template",
+            template: {
+                name:     "hello_world",
+                language: { code: "en_US" }
+            }
+        });
+
+        const options = {
+            hostname:   "graph.facebook.com",
+            port:       443,
+            path:       `/v22.0/${PHONE_ID}/messages`,
+            method:     "POST",
+            headers: {
+                "Content-Type":   "application/json",
+                "Authorization":  `Bearer ${ACCESS_TOKEN}`,
+                "Content-Length": Buffer.byteLength(metaPayload)
+            },
+            minVersion: "TLSv1.2"
+        };
+
+        const metaReq = https.request(options, metaRes => {
+            let metaBody = "";
+            metaRes.on("data", chunk => metaBody += chunk);
+            metaRes.on("end", () => {
+                console.log("Meta response:", metaRes.statusCode, metaBody);
+                res.writeHead(metaRes.statusCode);
+                res.end(metaBody);
+            });
+        });
+
+        metaReq.on("error", err => {
+            console.error("Meta error:", err);
+            res.writeHead(500);
+            res.end("Proxy error: " + err.message);
+        });
+
+        metaReq.write(metaPayload);
+        metaReq.end();
+    });
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+    console.log(`Proxy running on port ${PORT}`);
+});
